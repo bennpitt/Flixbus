@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="de"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>FlixBus Einreisen nach Deutschland</title>
+<title>Busse nach Deutschland</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <style>
@@ -15,8 +15,9 @@ header,footer{padding:8px 12px}h1{font-size:18px;margin:0}small,footer{color:var
 .bus{background:#73d700;border:2px solid #143300;border-radius:50%}
 nav{display:flex;gap:6px;margin:8px 0}nav button{flex:1;padding:9px 4px;font:inherit;border:1px solid var(--line);border-radius:8px;background:none;color:var(--fg)}nav button[aria-pressed=true]{background:var(--acc);color:var(--bg);font-weight:600}
 .r{cursor:pointer}.r.sel{background:var(--line)}#reload{width:100%;margin:0 0 6px;padding:9px;font:inherit;font-weight:600;border:1px solid var(--acc);border-radius:8px;background:none;color:var(--acc)}
+.Sindbad b{color:#9e9e9e}.Ecolines b{color:#c9a400}@media(prefers-color-scheme:dark){.Ecolines b{color:#ffd500}}.bus.Sindbad{background:#9e9e9e}.bus.Ecolines{background:#ffd500}.late{color:#e4572e;font-weight:600}
 </style></head><body>
-<header><h1>FlixBus Einreisen nach Deutschland</h1><nav id="nav"></nav><button id="reload">Aktualisieren</button><small id="st">Lade Fahrten …</small></header>
+<header><h1>Busse nach Deutschland</h1><nav id="nav"></nav><button id="reload">Aktualisieren</button><small id="st">Lade Fahrten …</small></header>
 <div id="map"></div><div id="list"></div>
 <footer>Positionen sind aus Fahrplan und Verspätungsdaten berechnet, kein GPS. Daten: <a href="https://transitous.org/sources">Transitous und Quellen</a>. Karte © OpenStreetMap.</footer>
 <script>
@@ -60,6 +61,29 @@ function crossing(line){
 }
 async function get(path){const r=await fetch(API+path);if(!r.ok){const why=await r.text().catch(()=>'');throw new Error('HTTP '+r.status+' '+why.slice(0,120))}return r.json()}
 
+const opOf=id=>/sindbad/i.test(id)?'Sindbad':/ecolines/i.test(id)?'Ecolines':'FlixBus';
+// Fest hinterlegte Fahrten: Ankunft Berlin ZOB laut veröffentlichten Fahrzeiten, Grenze 80 Min. (A12) bzw. 120 Min. (A15) vorher
+const PLAN=[
+ {op:'Ecolines',h:7,m:0,from:'Riga',to:'Berlin'},
+ {op:'Ecolines',h:13,m:30,from:'Riga',to:'Berlin'},
+ {op:'Sindbad',h:0,m:25,from:'Zielona Góra',to:'Berlin'},
+ {op:'Sindbad',h:2,m:40,from:'Wrocław',to:'Berlin',v:'forst'}
+];
+const A15=[[51.65,14.80],[51.66,14.735],[51.75,14.35],[51.86,14.0],[52.15,13.6],[52.507,13.279]];
+const A12=[[52.348,14.83],[52.315,14.62],[52.3085,14.579],[52.34,14.2],[52.37,13.8],[52.507,13.279]];
+let shown=[];
+function planned(now){
+  
+  const out=[],t=new Date(now);
+  PLAN.forEach((x,n)=>{const v=x.v||'ffo',lead=v==='forst'?120:80;
+    if(v!==view||rides.some(r=>r.op===x.op))return;
+    for(let day=-1;day<=1;day++){
+      const at=new Date(t.getFullYear(),t.getMonth(),t.getDate()+day,x.h,x.m-lead).getTime();
+      if(at>now-9e5&&at<now+432e5)out.push({id:'plan'+n+'_'+at,op:x.op,nr:x.op,plan:true,line:v==='forst'?A15:A12,
+        dep:at-9e5,arr:at+lead*6e4,at,point:v==='forst'?'A15 Forst (angenommen)':'A12 Świecko (angenommen)',from:x.from,to:x.to});
+    }});
+  return out;
+}
 async function load(){
   if(document.hidden||busy===seq+1)return;const my=seq;busy=my+1;
   try{
@@ -75,18 +99,19 @@ async function load(){
     const found={};
     if(my!==seq)return;
     for(const s of segs){
-      const t=(s.trips||[]).find(t=>/flix/i.test(t.tripId));
+      const t=(s.trips||[]).find(t=>/flix|sindbad|ecolines/i.test(t.tripId));
       if(!t||!/COACH|BUS/.test(s.mode))continue;
       const line=decode(s.polyline,5),c=crossing(line);if(!c)continue;
       const north=line[line.length-1][0]>line[0][0],west=line[line.length-1][1]<line[0][1];
       if(!(c.north?north:west))continue; // nur Einreisen nach Deutschland
       const dep=Date.parse(s.departure),arr=Date.parse(s.arrival),at=dep+c.f*(arr-dep)+(c.shift||0)*6e4;
       if(at<now-9e5)continue;
-      found[t.tripId]={id:t.tripId,nr:t.displayName||t.routeShortName||'FlixBus',line,dep,arr,at,rt:s.realTime,
+      found[t.tripId]={id:t.tripId,op:opOf(t.tripId),nr:t.displayName||t.routeShortName||opOf(t.tripId),
+        delay:Math.round((arr-Date.parse(s.scheduledArrival))/6e4),line,dep,arr,at,rt:s.realTime,
         point:c.name,from:s.from.name,to:s.to.name};
     }
     rides=Object.values(found).sort((a,b)=>a.at-b.at);
-    last='Stand '+hm(now)+' · '+rides.length+' Fahrten nach Deutschland ('+hours+' Std. voraus)';
+    last='Stand '+hm(now)+' · '+rides.length+' Fahrten aus Live-Daten (ohne geschätzte, '+hours+' Std. voraus)';
     draw();details();
   }catch(e){if(my!==seq)return;last='Abruf fehlgeschlagen ('+e.message+'). Neuer Versuch in 60 Sekunden.';draw()}
   if(my===seq)busy=false;
@@ -116,22 +141,23 @@ function position(r,now){
 }
 function draw(){
   const now=Date.now();document.getElementById('st').textContent=last;layer.clearLayers();let open=null;
-  document.getElementById('list').innerHTML=rides.map(r=>{
+  shown=rides.concat(planned(now)).sort((a,b)=>a.at-b.at);
+  document.getElementById('list').innerHTML=shown.map(r=>{
     const route=esc(info[r.id]||r.from+' → '+r.to),early=r.at-EARLY*6e4,pos=position(r,now);
     if(pos.state==='way'||r.id===sel){
       const note=pos.state==='wait'?'<br>Noch nicht an diesem Halt losgefahren':pos.state==='done'?'<br>Letzter bekannter Punkt':'';
-      const mk=L.marker(pos.p,{icon:L.divIcon({className:'bus',iconSize:r.id===sel?[22,22]:[14,14]})})
-        .bindPopup(esc(r.nr)+'<br>'+route+'<br>Grenze ab ca. '+hm(early)+note,{autoPan:false}).addTo(layer);
+      const mk=L.marker(pos.p,{icon:L.divIcon({className:'bus '+r.op,iconSize:r.id===sel?[22,22]:[14,14]})})
+        .bindPopup(esc(r.nr)+'<br>'+route+'<br>Grenze ab ca. '+hm(early)+(r.plan?'<br>Position geschätzt':'')+note,{autoPan:false}).addTo(layer);
       if(r.id===sel)open=mk;
     }
     const m=Math.round((early-now)/6e4),when=m>0?'in '+m+' Min.':now<=r.at?'kann jetzt schon da sein':'vermutlich durch';
-    return `<div class="r ${now>r.at?'past':''} ${r.id===sel?'sel':''}" data-id="${esc(r.id)}"><b>${hm(early)}</b><div>${esc(r.nr)} über ${esc(r.point)}<br><small>${route}<br>${when}, berechnet ${hm(r.at)}, ${r.rt?'mit Echtzeitdaten':'nur Fahrplan'}</small></div></div>`;
+    return `<div class="r ${r.op} ${now>r.at?'past':''} ${r.id===sel?'sel':''}" data-id="${esc(r.id)}"><b>${hm(early)}</b><div>${esc(r.nr)} über ${esc(r.point)}<br><small>${route}<br>${when}, ${r.plan?'geschätzt':'berechnet'} ${hm(r.at)}<br>${r.plan?'Verspätung unbekannt, Verkehrstag nicht gesichert':!r.rt?'keine Echtzeitdaten':r.delay>2?'<span class="late">+'+r.delay+' Min. Verspätung</span>':'laut Echtzeitdaten ohne Verspätung'}</small></div></div>`;
   }).join('')||(last.startsWith('Lade')?'':'<div class="r"><span></span><div>Keine Einreisen gefunden.</div></div>');
   if(open)open.openPopup();
 }
 document.getElementById('list').onclick=e=>{
   const row=e.target.closest('[data-id]');if(!row)return;
-  const r=rides.find(x=>x.id===row.dataset.id);if(!r)return;
+  const r=shown.find(x=>x.id===row.dataset.id);if(!r)return;
   sel=r.id;map.setView(position(r,Date.now()).p,12);draw();
 };
 document.getElementById('reload').onclick=async e=>{
