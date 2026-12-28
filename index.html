@@ -16,12 +16,12 @@ header,footer{padding:8px 12px}h1{font-size:18px;margin:0}small,footer{color:var
 </style></head><body>
 <header><h1>FlixBus über die Grenze bei Frankfurt (Oder)</h1><small id="st">Lade Fahrten …</small></header>
 <div id="map"></div><div id="list"></div>
-<footer>Positionen sind aus Fahrplan und Verspätungsdaten berechnet, kein GPS. Daten: <a href="https://transitous.org/sources">Transitous und Quellen</a>. Karte © OpenStreetMap, CARTO.</footer>
+<footer>Positionen sind aus Fahrplan und Verspätungsdaten berechnet, kein GPS. Daten: <a href="https://transitous.org/sources">Transitous und Quellen</a>. Karte © OpenStreetMap.</footer>
 <script>
 const API='https://api.transitous.org/api/v5/';
 const POINTS=[{n:'Stadtbrücke',p:[52.3470,14.5573]},{n:'A12 Świecko',p:[52.3085,14.5790]}];
 const map=L.map('map').setView([52.33,14.57],11);
-L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap, © CARTO'}).addTo(map);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,referrerPolicy:'strict-origin-when-cross-origin',attribution:'© OpenStreetMap'}).addTo(map);
 POINTS.forEach(k=>L.circle(k.p,{radius:600,color:'#e4572e'}).bindTooltip(k.n).addTo(map));
 const layer=L.layerGroup().addTo(map),info={};let rides=[],busy=false,last='';
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
