@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="de"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FlixBus an der Grenze Frankfurt (Oder)</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{--bg:#fff;--fg:#17251a;--mut:#5b6b5e;--line:#d5ded6;--acc:#3c7d00;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#121a14;--fg:#e8f0e9;--mut:#9fb0a2;--line:#2c3a2f;--acc:#8ed43c}}
+html,body{height:100%;margin:0}body{display:flex;flex-direction:column;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif}
+header,footer{padding:8px 12px}h1{font-size:18px;margin:0}small,footer{color:var(--mut);font-size:12px}a{color:var(--acc)}
+#map{flex:1;min-height:45%}#list{overflow:auto;max-height:38%}
+.r{display:grid;grid-template-columns:64px 1fr;gap:8px;padding:8px 12px;border-top:1px solid var(--line)}
+.r b{font-size:18px;color:var(--acc)}.past{opacity:.5}
+.bus{background:#73d700;border:2px solid #143300;border-radius:50%}
+</style></head><body>
+<header><h1>FlixBus über die Grenze bei Frankfurt (Oder)</h1><small id="st">Lade Fahrten …</small></header>
+<div id="map"></div><div id="list"></div>
+<footer>Positionen sind aus Fahrplan und Verspätungsdaten berechnet, kein GPS. Daten: <a href="https://transitous.org/sources">Transitous und Quellen</a>. Karte © OpenStreetMap, CARTO.</footer>
+<script>
+const API='https://api.transitous.org/api/v5/';
+const POINTS=[{n:'Stadtbrücke',p:[52.3470,14.5573]},{n:'A12 Świecko',p:[52.3085,14.5790]}];
+const map=L.map('map').setView([52.33,14.57],11);
+L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap, © CARTO'}).addTo(map);
+POINTS.forEach(k=>L.circle(k.p,{radius:600,color:'#e4572e'}).bindTooltip(k.n).addTo(map));
+const layer=L.layerGroup().addTo(map),info={};let rides=[],busy=false,last='';
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const hm=t=>new Date(t).toLocaleTimeString('de-DE',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Berlin'});
+
+function decode(s,prec){const out=[];let i=0,c=[0,0];while(i<s.length){for(let k=0;k<2;k++){let r=0,sh=0,b;do{b=s.charCodeAt(i++)-63;r+=(b&31)*2**sh;sh+=5}while(b>=32);c[k]+=r%2?-(r+1)/2:r/2}out.push([c[0]/10**prec,c[1]/10**prec])}return out}
+const xy=p=>[p[1]*68,p[0]*111.3]; // km nahe 52° N
+const dist=(a,b)=>{const A=xy(a),B=xy(b);return Math.hypot(A[0]-B[0],A[1]-B[1])};
+function lengths(l){const d=[0];for(let i=1;i<l.length;i++)d.push(d[i-1]+dist(l[i-1],l[i]));return d}
+function crossing(line){
+  const d=lengths(line),total=d[d.length-1]||1;let best=null;
+  for(let i=1;i<line.length;i++){
+    const a=xy(line[i-1]),b=xy(line[i]),dx=b[0]-a[0],dy=b[1]-a[1];
+    for(const k of POINTS){const q=xy(k.p),t=Math.max(0,Math.min(1,((q[0]-a[0])*dx+(q[1]-a[1])*dy)/(dx*dx+dy*dy||1)));
+      const off=Math.hypot(a[0]+t*dx-q[0],a[1]+t*dy-q[1]);
+      if(off<1.2&&(!best||off<best.off))best={off,name:k.n,f:(d[i-1]+t*(d[i]-d[i-1]))/total}}
+  }
+  if(best)return best;
+  // grobe Routen: Schnitt mit der Oder-Länge
+  for(let i=1;i<line.length;i++){const a=line[i-1],b=line[i],t=(14.57-a[1])/(b[1]-a[1]);
+    if(t>=0&&t<=1){const lat=a[0]+t*(b[0]-a[0]);if(lat>52.15&&lat<52.5)return{name:'Übergang unsicher',f:(d[i-1]+t*(d[i]-d[i-1]))/total}}}
+  return null;
+}
+async function get(path){const r=await fetch(API+path);if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
+
+async function load(){
+  if(busy||document.hidden)return;busy=true;
+  try{
+    const now=Date.now();
+    const q=new URLSearchParams({zoom:12,min:'52.20,14.75',max:'52.45,14.35',precision:5,
+      startTime:new Date(now-9e5).toISOString(),endTime:new Date(now+216e5).toISOString()});
+    const segs=await get('map/trips?'+q),found={};
+    for(const s of segs){
+      const t=(s.trips||[]).find(t=>/flix/i.test(t.tripId));
+      if(!t||!/COACH|BUS/.test(s.mode))continue;
+      const line=decode(s.polyline,5),c=crossing(line);if(!c)continue;
+      const dep=Date.parse(s.departure),arr=Date.parse(s.arrival),at=dep+c.f*(arr-dep);
+      if(at<now-9e5)continue;
+      found[t.tripId]={id:t.tripId,nr:t.displayName||t.routeShortName||'FlixBus',line,dep,arr,at,rt:s.realTime,
+        point:c.name,east:line[line.length-1][1]>line[0][1],from:s.from.name,to:s.to.name};
+    }
+    rides=Object.values(found).sort((a,b)=>a.at-b.at);
+    last='Stand '+hm(now)+' · '+rides.length+' Fahrten (15 Min. zurück, 6 Std. voraus)';
+    draw();details();
+  }catch(e){last='Abruf fehlgeschlagen ('+e.message+'). Neuer Versuch in 60 Sekunden.';draw()}
+  busy=false;
+}
+async function details(){ // Start und Ziel der ganzen Fahrt, je Fahrt einmal
+  for(const r of rides){if(info[r.id])continue;
+    try{const i=await get('trip?tripId='+encodeURIComponent(r.id)),l=i.legs;
+      info[r.id]=l[0].from.name+' → '+l[l.length-1].to.name}catch(e){continue}
+    draw();await new Promise(z=>setTimeout(z,500));}
+}
+function draw(){
+  const now=Date.now();document.getElementById('st').textContent=last;layer.clearLayers();
+  document.getElementById('list').innerHTML=rides.map(r=>{
+    const route=esc(info[r.id]||r.from+' → '+r.to);
+    if(now>=r.dep&&now<=r.arr){
+      const d=lengths(r.line),want=(now-r.dep)/(r.arr-r.dep||1)*d[d.length-1];
+      let i=1;while(i<d.length-1&&d[i]<want)i++;
+      const a=r.line[i-1],b=r.line[i]||a,f=(want-d[i-1])/(d[i]-d[i-1]||1);
+      L.marker([a[0]+f*(b[0]-a[0]),a[1]+f*(b[1]-a[1])],{icon:L.divIcon({className:'bus',iconSize:[14,14]})})
+        .bindPopup(esc(r.nr)+'<br>'+route+'<br>Grenze ca. '+hm(r.at)).addTo(layer);
+    }
+    const m=Math.round((r.at-now)/6e4);
+    return `<div class="r ${m<0?'past':''}"><b>${hm(r.at)}</b><div>${esc(r.nr)} nach ${r.east?'Polen':'Deutschland'}, ${esc(r.point)}<br><small>${route}<br>${m<0?'vor '+-m:'in '+m} Min., ${r.rt?'mit Echtzeitdaten':'nur Fahrplan'}</small></div></div>`;
+  }).join('')||'<div class="r"><span></span><div>Keine Fahrten gefunden.</div></div>';
+}
+load();setInterval(load,60000);setInterval(draw,10000);
+document.addEventListener('visibilitychange',load);
+</script></body></html>
